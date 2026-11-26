@@ -1,6 +1,5 @@
 """Small LAN-only Tuya plug controller. Never print keys or raw device errors."""
 import argparse
-import contextlib
 import getpass
 import ipaddress
 import json
@@ -11,6 +10,7 @@ import signal
 import socket
 import stat
 import sys
+import tempfile
 import time
 
 from iot_client import APIError, request
@@ -26,7 +26,12 @@ def validate(item):
             raise ValueError("설정에 id, ip, local_key, version이 필요합니다.")
     if not isinstance(item["id"], str) or not item["id"] or item["id"].startswith("REPLACE"):
         raise ValueError("실제 Device ID를 입력하세요.")
-    ipaddress.IPv4Address(item["ip"])
+    try:
+        if not isinstance(item["ip"], str):
+            raise ValueError()
+        ipaddress.IPv4Address(item["ip"])
+    except ValueError:
+        raise ValueError("ip must be an IPv4 address string") from None
     if not isinstance(item["local_key"], str) or len(item["local_key"].encode()) != 16 or item["local_key"].startswith("REPLACE"):
         raise ValueError("Local Key는 실제 16바이트 값이어야 합니다.")
     if type(item["version"]) not in (int, float) or item["version"] not in (3.1, 3.2, 3.3, 3.4, 3.5):
@@ -38,14 +43,33 @@ def validate(item):
 
 
 def load_config(path, name):
-    with path.open() as stream:
+    with path.open(encoding="utf-8") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("설정 파일은 현재 사용자 소유이며 권한 600이어야 합니다.")
-        data = json.load(stream)
+        try:
+            data = json.load(stream)
+        except (ValueError, RecursionError):
+            raise ValueError("Device configuration must be valid UTF-8 JSON") from None
     if not isinstance(data, dict) or name not in data:
         raise ValueError("설정 파일에 요청한 장치 이름이 없습니다.")
     return validate(data[name])
+
+
+def write_config(path, data):
+    """Replace a private config only after its full contents reach disk."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def setup(path, name):
@@ -92,20 +116,16 @@ def import_wizard(source, path, source_name, target_name, ip, version, switch_dp
         data = {}
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     data[target_name] = item
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump(data, stream, indent=2)
-        stream.write("\n")
-    os.chmod(path, 0o600)
+    write_config(path, data)
     print(f"{target_name} 설정 가져오기 완료 (IP {ip}, 권한 600).")
 
 
 def read_state(device, dp):
     response = device.status()
-    if not isinstance(response, dict) or "Error" in response:
+    if not isinstance(response, dict) or "Error" in response or "Err" in response:
         raise RuntimeError("장치 응답 실패: IP, Local Key, 버전을 확인하세요.")
-    value = response.get("dps", {}).get(str(dp))
+    dps = response.get("dps")
+    value = dps.get(str(dp)) if isinstance(dps, dict) else None
     if type(value) is not bool:
         raise RuntimeError("전원 DP를 확인할 수 없습니다. switch_dp를 확인하세요.")
     return value
@@ -135,7 +155,10 @@ def control(item, action, factory, attempts=3, sleep=time.sleep):
             sleep(1)
         finally:
             if device is not None:
-                device.close()
+                try:
+                    device.close()
+                except Exception:
+                    print("Tuya device connection cleanup failed", file=sys.stderr)
 
 
 def diagnose(item, factory, connector=socket.create_connection):
@@ -169,8 +192,10 @@ def diagnose(item, factory, connector=socket.create_connection):
             attempts.append({"version": version, "result": "no-response"})
         finally:
             if device is not None:
-                with contextlib.suppress(Exception):
+                try:
                     device.close()
+                except Exception:
+                    print("Tuya diagnostic connection cleanup failed", file=sys.stderr)
     return {"tcp_6668": "open", "protocol": "not-detected", "attempts": attempts,
             "hint": "Local Key/Device ID를 확인하고 Smart Life 앱을 완전히 닫은 뒤 다시 시도하세요."}
 
@@ -186,10 +211,7 @@ def save_detected(path, name, version, boolean_dps):
     with path.open() as stream:
         data = json.load(stream)
     data[name] = item
-    fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
-    with os.fdopen(fd, "w") as stream:
-        json.dump(data, stream, indent=2)
-        stream.write("\n")
+    write_config(path, data)
 
 
 def deadline(_signum, _frame):

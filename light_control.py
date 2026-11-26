@@ -5,10 +5,10 @@ raw protocol responses never appear in the output.
 """
 
 import argparse
-import contextlib
 import json
 import logging
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -55,8 +55,10 @@ def operate_ceiling(item, target, action, factory, attempts=3, sleep=time.sleep)
             sleep(1)
         finally:
             if device is not None:
-                with contextlib.suppress(Exception):
+                try:
                     device.close()
+                except Exception:
+                    print("Ceiling light connection cleanup failed", file=sys.stderr)
 
 
 def operate(target, action, config, factory):

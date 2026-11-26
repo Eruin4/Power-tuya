@@ -69,13 +69,13 @@ def install_network_mocks():
             record('lan-connect', peer=self.peer, port=6668)
 
         def setsockopt(self, *args):
-            pass
+            pass  # antislop: ignore -- in-memory socket fixture has no OS socket options
 
         def settimeout(self, value):
-            pass
+            pass  # antislop: ignore -- in-memory socket fixture performs no blocking I/O
 
         def close(self):
-            pass
+            pass  # antislop: ignore -- in-memory socket fixture owns no OS resource
 
         def sendall(self, wire):
             message = unpack_message(wire, no_retcode=True)
@@ -263,6 +263,8 @@ class LocalRuntimeTests(unittest.TestCase):
         # popup for deterministic tests, and replace desktop/status/time I/O.
         head = head.replace('"$TUYA_CEILING_PYTHON" "$TUYA_CEILING_SCRIPT" &',
                             '"$TUYA_CEILING_PYTHON" "$TUYA_CEILING_SCRIPT"')
+        # The synchronous GUI substitute has no background PID under nounset.
+        head = head.replace('ceiling_prompt_pid=$!', 'ceiling_prompt_pid=')
         for hour, expected_target in (('05', 'bedroom-light'), ('06', 'ceiling-upper'),
                                       ('20', 'ceiling-upper'), ('21', 'bedroom-light')):
             self.reset_peers()
@@ -283,7 +285,13 @@ mute_audio_sinks() { :; }
 restore_audio_sinks() { :; }
 gsettings() { :; }
 # Invoke shell wrappers explicitly so a content-only sandbox copy works too.
-timeout() { local seconds=$1; shift; command timeout "$seconds" sh "$@"; }
+timeout() {
+  local seconds=$1; shift
+  case "$1" in
+    "$TUYA_CONTROL"|"$LIGHT_CONTROL") command timeout "$seconds" sh "$@";;
+    *) "$@";;
+  esac
+}
 sleep() {
   [ "$1" = "$TUYA_WAKE_DELAY" ] && return
   i=$((i+1))

@@ -1,14 +1,49 @@
 """Exercise the actual watcher loop with fake hardware and status input."""
 import subprocess
+import os
+import tempfile
 import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name('monitor-power.sh')
 
 class MonitorTests(unittest.TestCase):
+    def test_failed_curl_with_valid_body_is_not_a_power_decision(self):
+        head = SCRIPT.read_text().split('\nwhile true; do\n', 1)[0]
+        result = subprocess.run(['bash'], input=head + '''
+curl() { echo '{"main_pc":{"online":false}}'; return 22; }
+read_online
+''', text=True, capture_output=True, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_invalid_poll_settings_fail_before_loop(self):
+        for values in ({'POLL_SECONDS': '0'}, {'POLL_SECONDS': '-1'},
+                       {'POLL_SECONDS': 'invalid'}, {'TUYA_WAKE_DELAY': '-1'},
+                       {'TUYA_ENABLED': 'invalid'}):
+            with self.subTest(values=values):
+                result = subprocess.run(['bash', str(SCRIPT)], env={**os.environ, **values},
+                                        capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('Invalid POLL_SECONDS', result.stderr)
+
+    def test_failed_audio_snapshot_write_keeps_original(self):
+        head = SCRIPT.read_text().split('\nwhile true; do\n', 1)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            snapshot = Path(folder) / 'monitor-power-muted-sinks'
+            snapshot.write_text('fake-sink\n')
+            # A directory at the destination reliably fails even under root.
+            Path(str(snapshot) + '.remaining').mkdir()
+            result = subprocess.run(['bash'], input=head + '\nrestore_audio_sinks\n',
+                env={**os.environ, 'XDG_RUNTIME_DIR': folder},
+                capture_output=True, text=True, timeout=3)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(snapshot.read_text(), 'fake-sink\n')
+
     def run_loop(self, statuses, fail=False, hour="20", fail_light=False):
         source = SCRIPT.read_text().replace(
             '"$TUYA_CEILING_PYTHON" "$TUYA_CEILING_SCRIPT" &', 'echo ceiling-popup')
+        # The popup is synchronous in this harness, so there is no child PID.
+        source = source.replace('ceiling_prompt_pid=$!', 'ceiling_prompt_pid=')
         head, loop = source.split('\nwhile true; do\n', 1)
         overrides = '''
 i=0
@@ -126,6 +161,8 @@ sleep() {
         head = SCRIPT.read_text().split('\nwhile true; do\n', 1)[0]
         for payload, expected in [(' {"main_pc":{"online":true}}', '1'),
                                   ('{"main_pc":{"online":false}}', '0'),
+                                  ('{"main_pc":{"online":false},"display_policy":{"online":null}}', None),
+                                  ('{"main_pc":{"online":false},"display_policy":{"online":true}}', '1'),
                                   ('{"main_pc":{"online":"false"}}', None),
                                   ('invalid', None)]:
             result = subprocess.run(['bash'], input=head+'\ncurl() { printf "%s" '\

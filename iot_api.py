@@ -27,7 +27,17 @@ def run_device(target, action, config=DEFAULT_CONFIG):
             raise ValueError()
         if result.get('ok') is True and proc.returncode == 0:
             # Keep the public response independent of raw Tuya responses.
-            if result.get('power') not in ('on', 'off', 'mixed'):
+            if (result.get('target') != target or type(result.get('changed')) is not bool
+                    or result.get('power') not in ('on', 'off', 'mixed')):
+                raise ValueError()
+            if target.startswith('ceiling-'):
+                channels = {'ceiling-upper': {'1'}, 'ceiling-lower': {'2'},
+                            'ceiling-all': {'1', '2'}}[target]
+                values = result.get('channels')
+                if (not isinstance(values, dict) or set(values) != channels
+                        or any(value not in ('on', 'off') for value in values.values())):
+                    raise ValueError()
+            elif 'channels' in result or result['power'] == 'mixed':
                 raise ValueError()
             return 200, {k: result[k] for k in ('ok', 'target', 'power', 'changed', 'channels')
                          if k in result}
@@ -37,7 +47,7 @@ def run_device(target, action, config=DEFAULT_CONFIG):
         return 502, {'ok': False, 'error': 'device-unavailable'}
     except subprocess.TimeoutExpired:
         return 504, {'ok': False, 'error': 'device-timeout'}
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return 503, {'ok': False, 'error': 'backend-unavailable'}
 
 
@@ -50,11 +60,16 @@ class Application:
     def dispatch(self, method, path, headers, body=b''):
         def fail(status, code):
             return status, {'ok': False, 'error': code}
-        route = urlsplit(path)
+        try:
+            route = urlsplit(path)
+        except ValueError:
+            return fail(400, 'invalid-request')
         if route.query or route.fragment or route.scheme or route.netloc:
             return fail(400, 'invalid-request')
         if headers.get('Origin'):
             return fail(403, 'browser-origin-not-allowed')
+        if method == 'GET' and body:
+            return fail(400, 'invalid-request')
         if method == 'GET' and path == '/health':
             return 200, {'ok': True, 'service': 'iot-api'}
         auth = headers.get('Authorization', '')
@@ -71,8 +86,6 @@ class Application:
         if target not in TARGETS:
             return fail(404, 'unknown-device')
         if method == 'GET':
-            if body:
-                return fail(400, 'invalid-request')
             action = 'status'
         elif method == 'PUT':
             if headers.get('Content-Type', '').split(';')[0].strip() != 'application/json':
@@ -84,7 +97,7 @@ class Application:
                 action = payload['power']
                 if action not in ('on', 'off'):
                     raise ValueError()
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, RecursionError):
                 return fail(400, 'invalid-request')
         else:
             return fail(405, 'method-not-allowed')
@@ -92,7 +105,10 @@ class Application:
         if not lock.acquire(blocking=False):
             return fail(409, 'device-busy')
         try:
-            status, result = self.backend(target, action)
+            try:
+                status, result = self.backend(target, action)
+            except Exception:
+                return fail(503, 'backend-unavailable')
             LOG.info('target=%s action=%s status=%s power=%s error=%s', target, action,
                      status, result.get('power', '-'), result.get('error', '-'))
             return status, result
@@ -112,20 +128,38 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) > 1:
                 self.reply(400, {'ok': False, 'error': 'invalid-request'})
                 return
-            size = int(self.headers.get('Content-Length', '0'))
-            if not 0 <= size <= 1024:
+            length = self.headers.get('Content-Length', '0').strip(' \t')
+            if not length.isascii() or not length.isdecimal():
+                self.reply(400, {'ok': False, 'error': 'invalid-request'})
+                return
+            length = length.lstrip('0') or '0'
+            if len(length) > 4 or int(length) > 1024:
                 self.reply(413, {'ok': False, 'error': 'request-too-large'})
                 return
+            size = int(length)
             body = self.rfile.read(size)
             if len(body) != size:
                 self.reply(400, {'ok': False, 'error': 'invalid-request'})
                 return
             status, result = self.server.app.dispatch(self.command, self.path, self.headers, body)
             self.reply(status, result)
-        except (OSError, ValueError):
+        except TimeoutError:
+            try:
+                self.reply(408, {'ok': False, 'error': 'request-timeout'})
+            except OSError:
+                LOG.warning('Cannot send request-timeout response; client connection closed')
+            self.close_connection = True
+        except OSError:
             self.close_connection = True
 
     do_GET = do_PUT = do_POST = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = handle_request
+
+    def send_error(self, code, message=None, explain=None):
+        # BaseHTTPRequestHandler otherwise emits HTML for parser/method errors.
+        if code == 501:
+            self.reply(405, {'ok': False, 'error': 'method-not-allowed'})
+        else:
+            self.reply(code, {'ok': False, 'error': 'invalid-request'})
 
     def reply(self, status, result):
         body = json.dumps(result).encode()
@@ -145,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         # Device actions are logged above; request headers and tokens are never logged.
-        pass
+        pass  # antislop: ignore -- intentional BaseHTTPRequestHandler logging override
 
 
 def main():

@@ -1,5 +1,6 @@
 """Authenticated local API client, also used by the existing command wrappers."""
 import argparse
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,12 @@ class APIError(RuntimeError):
     def __init__(self, code):
         self.code = code
         super().__init__(code)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A bearer token belongs only to the configured API endpoint.
+        return None  # antislop: ignore -- HTTPRedirectHandler hook rejects redirects
 
 
 def read_token(path=TOKEN_PATH):
@@ -46,7 +53,7 @@ def request(action, target=None, *, base_url=None, token_path=TOKEN_PATH):
     req = urllib.request.Request(url + path, data=data,
         method='PUT' if data else 'GET',
         headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     for attempt in range(3):
         try:
             with opener.open(req, timeout=45) as response:
@@ -66,7 +73,7 @@ def request(action, target=None, *, base_url=None, token_path=TOKEN_PATH):
             code = codes.get(error.code, 'api-error')
             error.close()
             raise APIError(code) from None
-        except (OSError, ValueError, urllib.error.URLError):
+        except (OSError, ValueError, HTTPException, urllib.error.URLError):
             raise APIError('api-unavailable') from None
 
 

@@ -5,10 +5,21 @@ from light_control import operate_ceiling
 
 
 ITEM = {'id': 'test-device', 'ip': '192.168.0.100',
-        'local_key': '0123456789abcdef', 'version': 3.3}
+        'local_key': '0123456789abcdef', 'version': 3.3}  # antislop: ignore -- synthetic credential fixture
 
 
 class LightControlTests(unittest.TestCase):
+    def test_unreachable_ceiling_retries_and_closes(self):
+        device = Mock()
+        device.status.side_effect = TimeoutError('synthetic timeout')
+        device.close.side_effect = OSError('synthetic close failure')
+        factory = Mock(return_value=device)
+        with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+            operate_ceiling(ITEM, 'ceiling-all', 'off', factory, sleep=lambda _: None)
+        self.assertEqual(factory.call_count, 3)
+        self.assertEqual(device.close.call_count, 3)
+        device.set_multiple_values.assert_not_called()
+
     def test_only_requested_ceiling_channel_changes(self):
         device = Mock()
         device.status.side_effect = [
