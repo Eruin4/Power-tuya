@@ -4,7 +4,6 @@ The desktop dialog uses the local IoT API for all device operations.
 Low-level helpers are retained for the API's isolated Tuya worker.
 """
 import argparse
-import contextlib
 import json
 import logging
 import os
@@ -12,6 +11,7 @@ from pathlib import Path
 import signal
 import stat
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -41,14 +41,15 @@ class APIDevice:
         return {'dps': {str(dp): value for dp, value in changes.items()}}
 
     def close(self):
-        pass
+        pass  # antislop: ignore -- API adapter owns no persistent device connection
 
 
 def online():
     try:
-        with urllib.request.urlopen('http://127.0.0.1:8088/status.json', timeout=3) as response:
+        with urllib.request.urlopen(os.environ.get('MONITOR_STATUS_URL', 'http://127.0.0.1:8088/status.json'), timeout=3) as response:
             return json.load(response)['main_pc']['online'] is True
     except Exception:
+        print("Cannot read PC online status; cancelling ceiling automation", file=sys.stderr)
         return False
 
 
@@ -202,8 +203,10 @@ def main():
         return 1
     finally:
         if device is not None:
-            with contextlib.suppress(Exception):
+            try:
                 device.close()
+            except Exception:
+                print("Ceiling device connection cleanup failed", file=sys.stderr)
 
 
 if __name__ == '__main__':

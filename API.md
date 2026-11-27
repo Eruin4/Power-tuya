@@ -100,6 +100,7 @@ Errors return JSON `{"ok":false,"error":"..."}`:
 | 401 | Missing or incorrect API token |
 | 403 | Browser Origin header is not allowed |
 | 404 / 405 | Unknown route or target / unsupported method |
+| 408 / 413 | Request body read timed out / request body exceeds 1024 bytes |
 | 409 | Device busy; retry after the active operation finishes |
 | 422 | Missing or invalid private device configuration |
 | 502 | Device operation failed or state could not be verified |
@@ -116,6 +117,19 @@ Device configuration remains in `~/.config/tuya-automation/devices.json` (mode
 without restarting the API. Device re-pairing can change a local key; refresh
 the affected entry from the Tuya account when that happens. The API does not
 automatically refresh keys or require the cloud for normal operation.
+
+All GET routes reject request bodies. Malformed request framing and unsupported
+methods return JSON errors; negative, signed, duplicate, and nondecimal
+`Content-Length` headers are rejected. Device entries require a string IPv4
+address, a real device ID, a 16-byte local key, a supported numeric protocol
+version, and an integer switch DP from 1 through 255 (booleans are rejected).
+The API reports invalid configuration as `422 configuration-invalid`, without
+echoing values. Maintenance imports and detected-setting updates replace the
+configuration atomically to preserve the original on write failure. Serialize
+maintenance edits; concurrent imports are not supported.
+
+Clients reject HTTP redirects so the bearer token stays at the configured API
+URL. Configure `IOT_API_URL` with the final local endpoint, rather than a redirect.
 
 `api.token` is a locally generated bearer token for this HTTP server. It is
 not a Tuya cloud access token and has no Tuya IoT Core expiry or refresh call.

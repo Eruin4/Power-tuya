@@ -1,6 +1,17 @@
 # Tuya 홈 자동화
 
-## 현재 구성 (2026-10-06)
+## 현재 운영 구성
+
+실제 IoT API와 조명 자동화는 miniPC로 이전했다. 본 서버의 기존 localhost:8091 호출은 SSH 연결로 유지한다.
+두 모니터의 전원 기준은 miniPC가 수집한 메인 PC 상태이며, Tuya 모니터 플러그는 사용하지 않고 화면 절전만 수행한다.
+현재 운영 구조는 [minipc-ops/README.md](../minipc/minipc-ops/README.md)를 참조한다. 천장등 확인창은 본 서버의 Ubuntu 화면에 표시되고, 실제 스위치 명령은 miniPC의 IoT API로 전달된다.
+
+
+## 이전 구성 및 설치 기록
+
+아래 절차는 2026-11-08 이전 구성을 설명한다. 서비스 위치와 화면 전원 정책은 위의 현재 운영 구성을 기준으로 한다.
+
+### 장치 구성 (2026-10-06)
 
 모니터 플러그·침대 조명·천장등은 로컬 IoT API와 TinyTuya LAN으로 조회·제어한다.
 천장등 확인창은 `ceiling_dialog.py`의 GTK 창에서 남은 시간을
@@ -12,12 +23,19 @@
 조명과 온습도 조회 모두 일반 실행 중에는 Tuya 클라우드 호출을 사용하지 않는다.
 클라우드는 로컬 키 확보·갱신을 위한 수동 유지보수 때만 사용한다.
 
-## Local IoT API (active)
+## 이전 로컬 IoT API 구성
 
 All normal status and power commands now go through the authenticated API at
 `http://127.0.0.1:8091`. The API runs as `iot-api.service`; the computer monitor,
 ceiling confirmation dialog, and existing command wrappers are API clients.
 See [API.md](API.md) for endpoints, authentication, installation, and operations.
+
+The monitor requires Bash and GNU `timeout`. `POLL_SECONDS` must be a positive
+number, `TUYA_WAKE_DELAY` a nonnegative number, and `TUYA_ENABLED` either `0` or
+`1`. Invalid values fail at startup. Status reads require both a successful
+HTTP request and valid JSON; failures preserve the current power decision.
+Desktop D-Bus/settings commands have three-second limits, and device failures
+remain retryable on the next poll. Run one monitor instance through systemd.
 
 ```bash
 bin/iot-control list
@@ -285,3 +303,25 @@ PC가 계속 온라인인 동안에는 팝업을 반복하지 않으며 다음 �
 .venv/bin/python -B -m unittest discover -v
 .venv/bin/python -B -m unittest -v test_local_runtime test_ceiling_dialog
 ```
+
+## Code antislop check
+
+Run offline with Python 3.9+ (stdlib only):
+
+```bash
+python3 tools/antislop.py .
+python3 tools/antislop.py . --json
+python3 -m unittest discover -s tests/antislop -v
+```
+
+Diagnostics are `file:line:rule:message`; JSON also includes severity. Exit 1 means
+error findings (stub bodies or secret-looking literals); warnings alone exit 0.
+Secret diagnostics contain only the kind, never the value. All patterns,
+severities, path exclusions, and reasoned per-line exceptions live in
+`tools/antislop.json` (`--config` selects another file). A same-line comment
+`antislop: ignore -- reason` suppresses findings on that line; use a narrowly
+scoped config exception for JSON. Generated headers, vendored paths, license
+headers, and declared abstract/interface stub bodies are exempt. Positive fixtures
+are excluded from project scans and checked separately by the tests above.
+The two existing popup-cancellation warnings require review; see the patch's
+`REPORT.md` for baseline counts, cleanup decisions, and checker limitations.

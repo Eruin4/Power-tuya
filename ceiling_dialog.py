@@ -19,6 +19,9 @@ def run_dialog(seconds=30):
         buttons=Gtk.ButtonsType.NONE,
         text='PC 시작 동작이 완료되었습니다.\n켜져 있는 천장등을 끌까요?',
     )
+    dialog.set_keep_above(True)
+    dialog.set_modal(True)
+    dialog.set_position(Gtk.WindowPosition.CENTER)
     dialog.add_button('켜두기', Gtk.ResponseType.CANCEL)
     dialog.add_button('끄기', Gtk.ResponseType.OK)
     dialog.set_default_response(Gtk.ResponseType.OK)
