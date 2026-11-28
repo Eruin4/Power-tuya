@@ -1,0 +1,180 @@
+{
+  "include": [
+    "*.py",
+    "*.sh",
+    "*.bash",
+    "*.env",
+    "*.env.example",
+    "*.json",
+    "*.service",
+    "*.service.*",
+    "*.timer*"
+  ],
+  "exclude": [
+    ".git/**",
+    ".venv/**",
+    "**/__pycache__/**",
+    "__pycache__/**",
+    "backups/**",
+    "vendor/**",
+    "vendored/**",
+    "generated/**",
+    "tests/antislop/fixtures/**",
+    "tools/antislop.json"
+  ],
+  "generated_pattern": "(?im)^\\s*#.*(?:@generated|automatically generated|do not edit)",
+  "ignore_pattern": "antislop:\\s*ignore\\b",
+  "license_pattern": "(?i)(?:SPDX-License-Identifier|copyright|licensed under|permission is hereby granted|all rights reserved)",
+  "abstract_decorators": [
+    "abstractmethod",
+    "abstractclassmethod",
+    "abstractstaticmethod",
+    "abstractproperty"
+  ],
+  "interface_bases": [
+    "Protocol",
+    "Exception",
+    "BaseException"
+  ],
+  "word_pattern": "[a-zA-Z_][a-zA-Z_0-9]*",
+  "obvious_verbs": {
+    "increment": "\\+=\\s*1",
+    "decrement": "-=\\s*1",
+    "return": "\\breturn\\b",
+    "print": "\\b(?:print|echo|printf)\\b",
+    "import": "\\bimport\\b",
+    "set": "(?<![=!<>])=(?!=)",
+    "initialize": "(?<![=!<>])=(?!=)",
+    "load": "\\b(?:load\\w*|read\\w*)\\b",
+    "close": "\\bclose\\b",
+    "sleep": "\\bsleep\\b",
+    "append": "\\bappend\\b"
+  },
+  "obvious_noise": [
+    "the",
+    "a",
+    "an",
+    "to",
+    "by",
+    "one",
+    "value",
+    "variable",
+    "counter",
+    "list",
+    "dictionary"
+  ],
+  "comment_code_pattern": "^(?:(?:from\\s+\\w+\\s+import|import\\s+\\w+|return(?:\\s|$)|raise\\s+\\w+|(?:if|for|while|def|class|try|except)\\b.*:) |(?:[\\w.]+\\s*(?:=|\\+=|-=)\\s*.+)|(?:[\\w.]+\\(.*\\)\\s*;?)|(?:echo|export|source)\\s+.+)$",
+  "shell_fallback_pattern": "\\|\\|\\s*(?:true\\b|:(?=\\s|$)|(?:echo|printf)\\s+['\"]?(?:0|false|\\{\\}|\\[\\])['\"]?(?=\\s|$))|\\|\\|\\s*[A-Za-z_]\\w*=",
+  "shell_stub_pattern": "(?m)^[ \\t]*(?:function\\s+)?[\\w]+\\s*\\(\\)\\s*\\{\\s*(?::|return(?:\\s+0)?)\\s*;?\\s*\\}",
+  "shell_dead_pattern": "\\bif\\s+(?:false|\\[\\s+0\\s+(?:-eq|=)\\s+1\\s+\\])\\s*;?\\s*then\\b",
+  "python_command_pattern": "\\bpython[0-9.]*\\s+-c\\s*$",
+  "error_call_pattern": "(?i)(?:Error|Exception)$|^(?:print|error|warning|critical|exception)$",
+  "shell_error_pattern": "\\b(?:echo|printf)\\s+(['\"])(?:error|failed|failure|an error occurred|something went wrong)[.!]?\\1",
+  "secret_name_pattern": "(?i)(?:^|_)(?:password|passwd|secret|token|api_?key|access_?key|local_?key|private_?key)(?:$|_)",
+  "shell_secret_pattern": "(?i)(?:^|[;\\s])(?:export\\s+)?([A-Za-z_]\\w*)\\s*=\\s*(?:\"([^\"\\n]+)\"|'([^'\\n]+)'|([^\\s'\";#]+))",
+  "data_secret_pattern": "[\"']([^\"']+)[\"']\\s*:\\s*[\"']([^\"'\\n]+)[\"']",
+  "secret_min_length": 8,
+  "secret_dynamic_pattern": "[$`{}]",
+  "secret_signatures": {
+    "private-key": "-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+    "aws-access-key": "\\b(?:AKIA|ASIA)[A-Z0-9]{16}\\b",
+    "github-token": "\\bgh[pousr]_[A-Za-z0-9]{20,}\\b",
+    "bearer-token": "(?i)\\bBearer [a-z0-9._~+/-]{16,}=*"
+  },
+  "stub_literals": [
+    null,
+    "",
+    [],
+    {}
+  ],
+  "fallback_literals": [
+    null,
+    false,
+    0,
+    "",
+    [],
+    {}
+  ],
+  "generic_errors": [
+    "error",
+    "failed",
+    "failure",
+    "an error occurred",
+    "something went wrong"
+  ],
+  "rules": {
+    "obvious-comment": {
+      "severity": "warning",
+      "message": "Comment restates the adjacent operation"
+    },
+    "step-comment": {
+      "severity": "warning",
+      "pattern": "(?i)^(?:step\\s+\\d+\\b|\\d+[.)]\\s+)",
+      "message": "Numbered implementation step comment"
+    },
+    "narrator-comment": {
+      "severity": "warning",
+      "pattern": "(?i)^(?:this|the)\\s+(?:function|method|class|script|code|block)\\s+(?:handles|does|is|will|performs|returns)\\b",
+      "message": "Narrator comment adds no constraint"
+    },
+    "section-divider": {
+      "severity": "warning",
+      "pattern": "^(?:[-=*_/#]){3,}(?:\\s.*)?$|^.*\\s[-=*_/#]{3,}$",
+      "message": "ASCII section divider"
+    },
+    "hedging-comment": {
+      "severity": "warning",
+      "pattern": "(?i)\\b(?:should work|probably fine|might fail|hopefully|should be fine)\\b",
+      "message": "Hedging comment"
+    },
+    "todo-marker": {
+      "severity": "warning",
+      "pattern": "\\b(?:TODO|FIXME|XXX)\\b",
+      "message": "Unresolved work marker"
+    },
+    "stub-body": {
+      "severity": "error",
+      "pattern": "(?i)\\b(?:not implemented|notimplemented|scaffolding only)\\b",
+      "message": "Stub body needs implementation or an intentional-hook annotation"
+    },
+    "commented-code": {
+      "severity": "warning",
+      "message": "Commented-out code"
+    },
+    "empty-except": {
+      "severity": "warning",
+      "message": "Exception handler discards the error"
+    },
+    "silent-fallback": {
+      "severity": "warning",
+      "message": "Error is suppressed or replaced with a silent default"
+    },
+    "generic-error": {
+      "severity": "warning",
+      "message": "Error message needs operation context"
+    },
+    "dead-code": {
+      "severity": "warning",
+      "message": "Statically unreachable code"
+    },
+    "hardcoded-secret": {
+      "severity": "error",
+      "message": "credential"
+    }
+  },
+  "shell_after_terminator_pattern": "(?m)^[ \\t]*(?:return(?:[ \\t]+[0-9]+)?|exit[ \\t]+[0-9]+)[ \\t]*(?:;[ \\t]*|\\n[ \\t]*)(?!\\b(?:fi|else|elif|done|esac)\\b|[}#\\s])\\S[^\\n]*",
+  "successful_exit_calls": [
+    "SystemExit",
+    "exit",
+    "_exit"
+  ],
+  "ignores": [
+    {
+      "file": "config/devices.example.json",
+      "line": 5,
+      "rule": "hardcoded-secret",
+      "reason": "antislop: ignore -- non-secret replacement placeholder; JSON cannot contain inline comments"
+    }
+  ],
+  "obvious_max_words": 8
+}
