@@ -1,10 +1,14 @@
 """Local authenticated IoT API with one operation per physical device."""
 import argparse
+from contextlib import ExitStack
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
+import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -16,39 +20,105 @@ from tuya_control import DEFAULT_CONFIG
 
 LOG = logging.getLogger('iot-api')
 WORKER = Path(__file__).with_name('iot_backend.py')
+MAX_WORKER_FRAME = 4096
+
+
+def worker_reply(result, target, succeeded):
+    if not isinstance(result, dict):
+        raise ValueError()
+    if result.get('ok') is True and succeeded:
+        # Keep the public response independent of raw Tuya responses.
+        if (result.get('target') != target or type(result.get('changed')) is not bool
+                or result.get('power') not in ('on', 'off', 'mixed')):
+            raise ValueError()
+        if target.startswith('ceiling-'):
+            channels = {'ceiling-upper': {'1'}, 'ceiling-lower': {'2'},
+                        'ceiling-all': {'1', '2'}}[target]
+            values = result.get('channels')
+            if (not isinstance(values, dict) or set(values) != channels
+                    or any(value not in ('on', 'off') for value in values.values())):
+                raise ValueError()
+        elif 'channels' in result or result['power'] == 'mixed':
+            raise ValueError()
+        return 200, {k: result[k] for k in ('ok', 'target', 'power', 'changed', 'channels')
+                     if k in result}
+    if result.get('error') == 'configuration-invalid':
+        return 422, {'ok': False, 'error': 'configuration-invalid'}
+    return 502, {'ok': False, 'error': 'device-unavailable'}
 
 
 def run_device(target, action, config=DEFAULT_CONFIG):
     try:
         proc = subprocess.run([sys.executable, str(WORKER), '--config', str(config),
                                target, action], capture_output=True, text=True, timeout=40)
-        result = json.loads(proc.stdout)
-        if not isinstance(result, dict):
-            raise ValueError()
-        if result.get('ok') is True and proc.returncode == 0:
-            # Keep the public response independent of raw Tuya responses.
-            if (result.get('target') != target or type(result.get('changed')) is not bool
-                    or result.get('power') not in ('on', 'off', 'mixed')):
-                raise ValueError()
-            if target.startswith('ceiling-'):
-                channels = {'ceiling-upper': {'1'}, 'ceiling-lower': {'2'},
-                            'ceiling-all': {'1', '2'}}[target]
-                values = result.get('channels')
-                if (not isinstance(values, dict) or set(values) != channels
-                        or any(value not in ('on', 'off') for value in values.values())):
-                    raise ValueError()
-            elif 'channels' in result or result['power'] == 'mixed':
-                raise ValueError()
-            return 200, {k: result[k] for k in ('ok', 'target', 'power', 'changed', 'channels')
-                         if k in result}
-        code = result.get('error')
-        if code == 'configuration-invalid':
-            return 422, {'ok': False, 'error': code}
-        return 502, {'ok': False, 'error': 'device-unavailable'}
+        return worker_reply(json.loads(proc.stdout), target, proc.returncode == 0)
     except subprocess.TimeoutExpired:
         return 504, {'ok': False, 'error': 'device-timeout'}
     except (OSError, ValueError, TypeError, RecursionError):
         return 503, {'ok': False, 'error': 'backend-unavailable'}
+
+
+class ResidentBackend:
+    def __init__(self, broker, config):
+        self.broker = broker.resolve()
+        self.config = config
+        self.process = None
+        self.address = None
+        self.lock = threading.Lock()
+        self.closed = False
+
+    def _address(self):
+        with self.lock:
+            if self.closed:
+                raise OSError('Device backend is closed')
+            if self.process is not None:
+                if self.process.poll() is None:
+                    return self.address
+                self.process.stdin.close()
+            address = '\0power-tuya-' + secrets.token_hex(16)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(address)
+                listener.listen()
+                fd = listener.fileno()
+                self.process = subprocess.Popen([
+                    str(self.broker), str(fd), sys.executable, str(WORKER), str(self.config),
+                    *(f'{target}={group}' for target, (group, _) in TARGETS.items()),
+                ], stdin=subprocess.PIPE, pass_fds=(fd,))
+            self.address = address
+            return address
+
+    def __call__(self, target, action):
+        try:
+            address = self._address()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(42)
+                connection.connect(address)
+                frame = json.dumps({'target': target, 'action': action}).encode() + b'\n'
+                connection.sendall(frame)
+                with connection.makefile('rb') as stream:
+                    response = stream.readline(MAX_WORKER_FRAME + 1)
+            if len(response) > MAX_WORKER_FRAME or not response.endswith(b'\n'):
+                raise ValueError()
+            result = json.loads(response)
+            if isinstance(result, dict) and result.get('ok') is False:
+                code = result.get('error')
+                statuses = {'device-busy': 409, 'backend-unavailable': 503, 'device-timeout': 504}
+                if isinstance(code, str) and code in statuses:
+                    return statuses[code], {'ok': False, 'error': code}
+            return worker_reply(result, target, True)
+        except (OSError, ValueError, TypeError, RecursionError):
+            return 503, {'ok': False, 'error': 'backend-unavailable'}
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            if self.process is not None:
+                self.process.stdin.close()
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
 
 
 class Application:
@@ -187,16 +257,23 @@ def main():
     parser.add_argument('--port', type=int, default=8091)
     parser.add_argument('--token-file', type=Path, default=TOKEN_PATH)
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument('--worker-broker', type=Path, help='Rust broker for resident device workers')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
     token = read_token(args.token_file)
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
-    server.app = Application(token, lambda target, action: run_device(target, action, args.config))
-    LOG.info('Listening on http://127.0.0.1:%s', args.port)
-    try:
+    with ExitStack() as stack:
+        if args.worker_broker is not None:
+            if not args.worker_broker.is_file() or not os.access(args.worker_broker, os.X_OK):
+                parser.error('--worker-broker must be an executable file')
+            backend = ResidentBackend(args.worker_broker, args.config)
+            stack.callback(backend.close)
+        else:
+            def backend(target, action):
+                return run_device(target, action, args.config)
+        server = stack.enter_context(ThreadingHTTPServer(('127.0.0.1', args.port), Handler))
+        server.app = Application(token, backend)
+        LOG.info('Listening on http://127.0.0.1:%s', args.port)
         server.serve_forever()
-    finally:
-        server.server_close()
 
 
 if __name__ == '__main__':
