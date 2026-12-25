@@ -88,9 +88,11 @@ configuration; they cannot select their own `--config` file. Maintenance command
 ## Concurrency, failures, and credentials
 
 Only one operation can run on each physical device at a time. All three ceiling
-targets share one lock. Independent devices can run concurrently. Each operation
-runs in a separate worker with a 40-second deadline; timed-out workers are killed
-and their lock is released. Clients wait up to 45 seconds per HTTP request.
+targets share one lock. Independent devices can run concurrently. The Rust broker
+starts one TinyTuya worker per physical device when first needed and reuses it.
+Each operation has a 40-second deadline. The broker kills and reaps timed-out
+workers before releasing their lock. A later request starts a replacement.
+Clients wait up to 45 seconds per HTTP request.
 
 Errors return JSON `{"ok":false,"error":"..."}`:
 
@@ -149,8 +151,9 @@ behavior are covered separately by `test_ceiling_dialog`.
 
 ## Room temperature and humidity
 
-The [hardware dashboard](../server-status/README-KO.md) reads the Smart IR
-sensor directly over Tuya LAN 3.5 at `192.168.0.105:6668`. It is not a power
+Since 2026-12-06 only the miniPC hub (`minipc-ops/hub.py`) reads the Smart IR
+sensor, directly over Tuya LAN 3.5 at `192.168.0.105:6668`; the eruinserver
+[hardware dashboard](../server-status/README-KO.md) no longer polls it. It is not a power
 target registered in this API. DP 101 is temperature in tenths of a degree
 Celsius; DP 102 is relative humidity in percent. The dashboard polls every
 30 seconds and hides measurements after 120 seconds without a successful read.
@@ -163,10 +166,13 @@ dashboard Docker network (`172.19.0.0/16`); other LAN restrictions remain.
 
 ## Install and operate
 
-The existing `.venv` and TinyTuya installation are used; no new dependencies.
-Run from `/home/eruin/project/power-tuya`:
+Build the Linux worker broker with Cargo and use the existing `.venv` for TinyTuya.
+Run on the host that runs the IoT API, from its `power-tuya` checkout:
 
 ```bash
+cargo build --locked --release --manifest-path iot-worker/Cargo.toml
+install -Dm 755 iot-worker/target/release/power-tuya-worker ~/.local/bin/power-tuya-worker
+
 # Create a token once; existing tokens are preserved.
 .venv/bin/python - <<'PY'
 import os, secrets
@@ -186,6 +192,16 @@ install -m 644 systemd/eruin-monitor-power.service.d/iot-api.conf \
 systemctl --user daemon-reload
 systemctl --user enable --now iot-api.service
 bin/iot-control list
+```
+
+For an existing system-level unit, add `--worker-broker` and the installed
+binary's absolute path to the unit's `iot_api.py` command. Omitting the option
+uses the one-process-per-operation worker. To exercise the resident worker
+against the simulated LAN devices:
+
+```bash
+IOT_TEST_BROKER="$PWD/iot-worker/target/release/power-tuya-worker" \
+  .venv/bin/python -B -m unittest -v test_local_runtime
 ```
 
 The monitor's `Wants`/`After` dependency starts the API first on future startup.
