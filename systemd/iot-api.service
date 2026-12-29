@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/project/power-tuya
-ExecStart=%h/project/power-tuya/.venv/bin/python %h/project/power-tuya/iot_api.py
+ExecStart=%h/project/power-tuya/.venv/bin/python %h/project/power-tuya/iot_api.py --worker-broker %h/.local/bin/power-tuya-worker
 Environment=PYTHONDONTWRITEBYTECODE=1
 Restart=on-failure
 RestartSec=3
