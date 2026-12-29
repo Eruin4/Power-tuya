@@ -18,6 +18,7 @@ import tempfile
 import time
 import types
 import unittest
+import urllib.error
 import urllib.request
 
 PROJECT = Path(__file__).resolve().parent
@@ -42,6 +43,10 @@ def install_network_mocks():
             denied('dns')
         if event in ('socket.connect', 'socket.sendto'):
             address = args[1] if event == 'socket.connect' else args[-1]
+            if (event == 'socket.connect' and os.environ.get('IOT_TEST_BROKER')
+                    and isinstance(address, (str, bytes))
+                    and os.fsdecode(address).startswith('\0power-tuya-')):
+                return
             if not isinstance(address, tuple) or address[0] not in ('127.0.0.1', '::1'):
                 denied('socket')
 
@@ -67,6 +72,10 @@ def install_network_mocks():
                 denied('unexpected-lan-address')
             self.peer = address[0]
             record('lan-connect', peer=self.peer, port=6668)
+            crash = fixture / 'crash-worker'
+            if crash.exists():
+                crash.unlink()
+                os._exit(17)
 
         def setsockopt(self, *args):
             pass  # antislop: ignore -- in-memory socket fixture has no OS socket options
@@ -132,7 +141,7 @@ def install_network_mocks():
     subprocess.Popen = popen
     time.sleep = lambda seconds: None
     record('guard-installed', component=Path(sys.argv[0]).name,
-           tinytuya_version=tinytuya.__version__)
+           tinytuya_version=tinytuya.__version__, pid=os.getpid())
 
 
 @unittest.skipUnless(importlib.util.find_spec('tinytuya'), 'TinyTuya is required for the LAN regression')
@@ -187,8 +196,10 @@ class LocalRuntimeTests(unittest.TestCase):
             listener.bind(('127.0.0.1', 0))
             port = listener.getsockname()[1]
         self.env['IOT_API_URL'] = f'http://127.0.0.1:{port}'
-        self.server = subprocess.Popen([sys.executable, str(PROJECT / 'iot_api.py'),
-                                        '--port', str(port)], env=self.env,
+        command = [sys.executable, str(PROJECT / 'iot_api.py'), '--port', str(port)]
+        if broker := self.env.get('IOT_TEST_BROKER'):
+            command.extend(['--worker-broker', broker])
+        self.server = subprocess.Popen(command, env=self.env,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for attempt in range(100):
             if self.server.poll() is not None:
@@ -245,6 +256,30 @@ class LocalRuntimeTests(unittest.TestCase):
         self.command(['sh', str(PROJECT / 'bin/tuya-control'), 'monitor-plug', 'on'])
         self.command(['sh', str(PROJECT / 'bin/iot-control'), 'status', 'ceiling-all'])
         self.assert_local('Actual CLI -> HTTP API -> worker -> TinyTuya sockets')
+        if self.env.get('IOT_TEST_BROKER'):
+            workers = [item['pid'] for item in self.events() if item['kind'] == 'guard-installed'
+                       and item['component'] == 'iot_backend.py']
+            self.assertEqual(len(workers), 3)
+            self.assertEqual(len(set(workers)), 3)
+
+    @unittest.skipUnless(os.environ.get('IOT_TEST_BROKER'), 'Rust worker broker is required')
+    def test_failed_resident_worker_is_replaced_on_the_next_request(self):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        request = urllib.request.Request(self.env['IOT_API_URL'] + '/v1/devices/bedroom-light/state',
+                                         headers={'Authorization': 'Bearer ' + 'a' * 64})
+        with opener.open(request, timeout=5) as response:
+            self.assertEqual('on', json.load(response)['power'])
+        (self.fixture / 'crash-worker').touch()
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            opener.open(request, timeout=5)
+        with caught.exception as response:
+            self.assertEqual(response.code, 503)
+            self.assertEqual(json.load(response), {'ok': False, 'error': 'backend-unavailable'})
+        with opener.open(request, timeout=5) as response:
+            self.assertEqual('on', json.load(response)['power'])
+        workers = [item for item in self.events() if item['kind'] == 'guard-installed'
+                   and item['component'] == 'iot_backend.py']
+        self.assertEqual(len(workers), 2)
 
     def test_ceiling_dialog_accept_timeout_and_cancel(self):
         for code, expected in (('1', True), ('0', False), ('5', False)):
