@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply central PC display and lighting policy
+PartOf=minipc-display.target
+ConditionPathExists=/home/eruin/project/minipc-ops/state/power-enabled
+[Service]
+ExecStart=/home/eruin/project/power-tuya/monitor-power.sh
+Environment=MONITOR_STATUS_URL=http://127.0.0.1:8088/control/display
+Environment=MONITOR_CONNECTOR_ENABLED=0
+Environment=MONITOR_AUDIO_ENABLED=0
+Environment=MONITOR_DISPLAY_BACKEND=x11
+Environment=SKIP_INITIAL_ONLINE_ACTIONS=1
+Environment=CEILING_PROMPT_ENABLED=0
+Restart=always
+RestartSec=5
